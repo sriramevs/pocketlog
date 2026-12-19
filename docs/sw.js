@@ -1,5 +1,5 @@
 // Cache only the local app shell. Records and exported files never enter the cache.
-const cacheName='pocketlog-shell-4';
+const cacheName='pocketlog-shell-5';
 const assets=['./','./index.html','./art/icons.js','./core.js','./sync.js','./app.js','./style.css','./art/icon180.png','./art/icon192.png','./art/icon512.png','./art/valley.webp','./art/mark.svg','./art/400Regular.woff','./art/700Bold.woff','./app.webmanifest'];
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const cache=await caches.open(cacheName);

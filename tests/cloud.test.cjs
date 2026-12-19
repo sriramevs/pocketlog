@@ -33,18 +33,18 @@ test('private token required; initial cloud connection cannot overwrite existing
 });
 test('quick expense uses default category, repeated request id is idempotent, exact paise',()=>{
   const {ctx,call}=service(),db=ctx.Ledger.blank();
-  db.quickCategory='c2';
+  db.quickCategory='c2';db.paymentMethods=ctx.Ledger.defaultPayments();db.quickPayment='pm3';
   const init=call('init',{db});assert.ok(init.ok);
   const req={amount:250.50,date:'2026-12-18',id:'2026121812300012345'};
   assert.ok(call('quick',req).ok);
   assert.equal(call('quick',req).duplicate,true);
   const next=call('read').db;
-  assert.equal(next.entries.length,1);assert.equal(next.entries[0].amount,25050);assert.equal(next.entries[0].category,'c2');assert.equal(next.revision,2);
+  assert.equal(next.entries.length,1);assert.equal(next.entries[0].amount,25050);assert.equal(next.entries[0].category,'c2');assert.equal(next.entries[0].payment,'pm3');assert.equal(next.revision,2);
   assert.equal(call('quick',{...req,amount:-1}).error,'invalid_amount');
 });
 test('cloud edits cannot overwrite a new shortcut expense; valid edits sync; note formulas quoted',()=>{
   const {ctx,call,grid}=service();
-  const db=call('init',{db:ctx.Ledger.blank()}).db;
+  const db=call('init',{db:{...ctx.Ledger.blank(),paymentMethods:ctx.Ledger.defaultPayments(),quickPayment:'pm1'}}).db;
   call('quick',{amount:80,date:'2026-12-18',id:'2026121812390012345'});
   assert.equal(call('write',{db,revision:1}).error,'conflict');
   const fresh=call('read').db;fresh.entries[0].note='=1+2';fresh.entries[0].amount=-3500;

@@ -40,7 +40,7 @@ test('integer amounts avoid rounding or permissive numeric parsing',()=>{
   for(const bad of ['.','1.234','1e3','2-','-50','10000000000','10.00.00','NaN','Infinity'])assert.equal(moneyValue(bad),null);
 });
 test('CSV is UTF-8 BOM, signed, quoted, line-safe and in entry order',()=>{
-  assert.equal(csv(db.entries,db),'\uFEFFDate,Type,Category,Amount,Currency,Note\r\n2026-12-16,Expense,"Transport",260.60,INR,"Test ride, Chennai"\r\n2026-12-16,Credit,"Transport",-60.60,INR,"He said ""paid"".\nDone."\r\n');
+  assert.equal(csv(db.entries,db),'\uFEFFDate,Type,Category,Amount,Currency,Note,Payment method\r\n2026-12-16,Expense,"Transport",260.60,INR,"Test ride, Chennai","Not recorded"\r\n2026-12-16,Credit,"Transport",-60.60,INR,"He said ""paid"".\nDone.","Not recorded"\r\n');
   for(const note of ['=1+2',' @mail','+44','  -42','\t12','\n3','＠n'])assert.ok(csv([{...entry,note}],db).includes("INR,\"'"+note+'"'));
   assert.ok(csv([{...entry,note:'காபி ☕'}],db).includes('காபி ☕'));
 });
@@ -104,4 +104,22 @@ test('invalid shortcut entries are flagged before any write',()=>{
   assert.deepEqual(result.bad,[1,2,3,4,5,6,7]);
   assert.deepEqual(ledger,blank());
   assert.ok(!valid({...ledger,dismissedCaptures:['foo']}));
+});
+
+test('payment methods preserve legacy records, confirm defaults, reject invalid names and export safely',()=>{
+  const methods=Ledger.defaultPayments();
+  const configured={...db,paymentMethods:methods,quickPayment:'pm2'};
+  assert.ok(valid(configured));
+  assert.equal(Ledger.paymentName(configured,entry),'Not recorded');
+  assert.equal(Ledger.quickPayment(configured).name,'Cash');
+  const paid={...entry,payment:'pm2'};
+  assert.ok(valid({...configured,entries:[paid]}));
+  assert.equal(Ledger.paymentName(configured,paid),'Cash');
+  assert.ok(csv([paid],configured).includes('"Cash"'));
+  assert.ok(!valid({...configured,entries:[{...paid,payment:'missing'}]}));
+  assert.ok(!valid({...configured,quickPayment:'missing'}));
+  const renamed=methods.map(m=>m.id==='pm2'?{...m,name:'=Cash'}:m);
+  assert.ok(csv([paid],{...configured,paymentMethods:renamed}).includes('"\'=Cash"'));
+  assert.ok(!valid({...configured,paymentMethods:methods.map(m=>({...m,name:'Same'}))}));
+  assert.ok(valid({...configured,paymentMethods:methods.slice(0,5)}));
 });

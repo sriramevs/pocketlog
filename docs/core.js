@@ -68,11 +68,15 @@
     if(/^[\s\u200B\uFEFF]*[=+@\-＝＋－＠]/u.test(text)||/^[\t\r\n]/.test(text))text="'"+text;
     return '"'+text.replace(/"/g,'""')+'"';
   };
+  const defaultPayments=()=>['UPI','Cash','Debit Card','Credit Card','Bank Transfer','Other'].map((name,i)=>({id:'pm'+(i+1),name}));
+  const paymentMethods=db=>db.paymentMethods||[];
+  const paymentName=(db,e)=>paymentMethods(db).find(m=>m.id===e.payment)?.name||'Not recorded';
+  const quickPayment=db=>paymentMethods(db).find(m=>m.id===db.quickPayment)||null;
   function csv(rows,db){
     const names=new Map(db.categories.map(c=>[c.id,c.name]));
     const data=newest(rows).reverse().map(e=>[e.date,e.amount<0?'Credit':'Expense',cleanCell(names.get(e.category)),
-      (e.amount/100).toFixed(2),db.currency,cleanCell(e.note)].join(','));
-    return '\uFEFFDate,Type,Category,Amount,Currency,Note\r\n'+data.join('\r\n')+'\r\n';
+      (e.amount/100).toFixed(2),db.currency,cleanCell(e.note),cleanCell(paymentName(db,e))].join(','));
+    return '\uFEFFDate,Type,Category,Amount,Currency,Note,Payment method\r\n'+data.join('\r\n')+'\r\n';
   }
   function quickDestination(db){
     return db.categories.find(c=>c.id===db.quickCategory)||
@@ -126,15 +130,24 @@
       keys.add(c.id); names.add(c.name.toLowerCase());
     }
     if(db.quickCategory!==undefined&&!keys.has(db.quickCategory))return false;
+    const payKeys=new Set(),payNames=new Set();
+    if(db.paymentMethods!==undefined){
+      if(!Array.isArray(db.paymentMethods)||db.paymentMethods.length<5||db.paymentMethods.length>6)return false;
+      for(const m of db.paymentMethods){
+        if(!m||!/^pm[1-6]$/.test(m.id)||payKeys.has(m.id)||typeof m.name!=='string'||!m.name.trim()||m.name.length>32||payNames.has(m.name.trim().toLowerCase()))return false;
+        payKeys.add(m.id);payNames.add(m.name.trim().toLowerCase());
+      }
+      if(!payKeys.has(db.quickPayment))return false;
+    }else if(db.quickPayment!==undefined)return false;
     if(db.dismissedCaptures!==undefined&&(!Array.isArray(db.dismissedCaptures)||
        !db.dismissedCaptures.every(key=>typeof key==='string'&&captureId.test(key))))return false;
     let absolute=0;
     for(const e of db.entries){
-      if(!e||!id(e.id)||used.has(e.id)||!keys.has(e.category)||!Number.isSafeInteger(e.created)||!checkAmount(e.amount)||!e.amount||
+      if(!e||!id(e.id)||used.has(e.id)||!keys.has(e.category)||(e.payment!==undefined&&!payKeys.has(e.payment))||!Number.isSafeInteger(e.created)||!checkAmount(e.amount)||!e.amount||
         typeof e.note!=='string'||e.note.length>500||typeof e.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(e.date)||e.date<'1900-01-01'||iso(parse(e.date))!==e.date)return false;
       absolute+=Math.abs(e.amount);used.add(e.id);
     }
     return Number.isSafeInteger(absolute);
   }
-  global.Ledger={currencies,palette,icons,iso,parse,today,shift,cycle,last,sum,between,byMonth,newest,moneyValue,blank,example,breakdown,csv,valid,quickDestination,capturePreview,withoutEntry};
+  global.Ledger={currencies,palette,icons,iso,parse,today,shift,cycle,last,sum,between,byMonth,newest,moneyValue,blank,example,breakdown,csv,valid,quickDestination,capturePreview,withoutEntry,defaultPayments,paymentMethods,paymentName,quickPayment};
 })(globalThis);

@@ -24,10 +24,11 @@ const prettyDate=d=>d===today()?'Today':d===shift(today(),0,-1)?'Yesterday':shor
 const periodNow=()=>cycle(today(),db.start);
 const txCount=n=>n+' transaction'+(n===1?'':'s');
 let cloudStatus='';
+let paymentFilter='',pendingPaymentEntry=null,paymentReturn='settings';
 let db,view,page='Overview',period,hidden=false,filter='',search='',allTime=false,kind='',timer,busy=false,stale=false;
 let draft,range,categoryDraft,backup,monthYear;
 let currentDay=today();
-const defaultFilter=()=>{filter='';search='';allTime=false;kind=''};
+const defaultFilter=()=>{filter='';search='';allTime=false;kind='';paymentFilter=''};
 const clone=o=>JSON.parse(JSON.stringify(o));
 const category=k=>db.categories.find(c=>c.id===k);
 const shade=(s,k=.70)=>'#'+s.slice(1).match(/../g).map(x=>Math.floor(parseInt(x,16)*k).toString(16).padStart(2,'0')).join('');
@@ -167,7 +168,7 @@ function hero(rows){
 }
 function entryRow(e){
   const c=category(e.category),credit=e.amount<0;
-  return btn('entry:'+e.id,`${chip(c)}<span class="rowtext"><b>${esc(e.note||c.name)}</b><small>${esc(e.note?c.name:credit?'Credit':'Expense')}</small></span>
+  return btn('entry:'+e.id,`${chip(c)}<span class="rowtext"><b>${esc(e.note||c.name)}</b><small>${esc((e.note?c.name:credit?'Credit':'Expense')+' · '+Ledger.paymentName(db,e))}</small></span>
     <span class="date">${prettyDate(e.date)}${allTime&&e.date.slice(0,4)!==today().slice(0,4)?' '+e.date.slice(0,4):''}</span>
     <strong class="value ${credit?'green':''}">${credit&&!hidden?'+':''}${amount(Math.abs(e.amount))}</strong>`,'row txn');
 }
@@ -204,14 +205,15 @@ function overview(rows){
 function transactions(){
   return `<section class="card history"><div class="filters"><div class="search">${ic('Search',19)}<input id="search" type="search" value="${esc(search)}" placeholder="Search transactions" aria-label="Search transactions"></div>
     ${select('filter',[['','All categories'],...db.categories.map(c=>[c.id,c.name])],filter,'Filter category')}
-    ${select('kind',[['','All types'],['expense','Expenses'],['credit','Credits']],kind,'Filter type')}</div>
+    ${select('kind',[['','All types'],['expense','Expenses'],['credit','Credits']],kind,'Filter type')}
+    ${select('paymentFilter',[['','All payment methods'],...Ledger.paymentMethods(db).map(m=>[m.id,m.name]),['unrecorded','Not recorded']],paymentFilter,'Filter payment method')}</div>
     <div id="matches"></div></section>`;
 }
 function matches(){
   const rows=newest((allTime?view.entries:byMonth(view.entries,period)).filter(e=>
-    (!filter||e.category===filter)&&(!kind||(kind==='expense'?e.amount>0:e.amount<0))&&
-    (category(e.category).name+' '+e.note+' '+(Math.abs(e.amount)/100).toFixed(2)).toLowerCase().includes(search.toLowerCase().trim())));
-  const active=filter||kind||search;
+    (!filter||e.category===filter)&&(!paymentFilter||(paymentFilter==='unrecorded'?!e.payment:e.payment===paymentFilter))&&(!kind||(kind==='expense'?e.amount>0:e.amount<0))&&
+    (category(e.category).name+' '+e.note+' '+Ledger.paymentName(db,e)+' '+(Math.abs(e.amount)/100).toFixed(2)).toLowerCase().includes(search.toLowerCase().trim())));
+  const active=filter||kind||search||paymentFilter;
   $('#matches').innerHTML=`<div class="totalrow"><span>${txCount(rows.length)} ${active?btn('resetFilters','Clear filters','link'):''}</span><strong>Net spent &nbsp; ${amount(sum(rows))}</strong></div>
   <div class="rows">${rows.map(entryRow).join('')||empty('Search','No transactions',active?'Try another search or filter.':'This period has no entries.',active?'resetFilters':'add',active?'Clear filters':'Add expense')}</div>`;
 }
@@ -264,15 +266,17 @@ function startEntry(entry){
       <p>These examples let you explore Pocketlog. Your first saved expense or credit replaces all sample transactions.</p>${btn('add',ic('Plus')+'Add expense','btn primary wide')}`,'compact');
     return;
   }
+  if(!db.paymentMethods){pendingPaymentEntry=entry||null;paymentSetup('entry');return;}
   const date=period===periodNow()||allTime||!db.started?today():last(period);
   draft=entry?{...entry,credit:entry.amount<0,input:String(Math.abs(entry.amount)/100)}:
-    {input:'',credit:false,category:db.categories[0].id,date,note:''};
+    {input:'',credit:false,category:db.categories[0].id,date,note:'',payment:''};
   entryForm();
 }
 function entryForm(){
   const d=draft;
   const shortName=c=>c.name==='Food & dining'?'Food':c.name==='Entertainment'?'Leisure':c.name;
   const cats=db.categories.map(c=>btn('pick:'+c.id,chip(c,18)+`<span>${esc(shortName(c))}</span>`,'categorybtn '+(d.category===c.id?'sel':''),c.name,`aria-pressed="${d.category===c.id}"`)).join('');
+  const methods=Ledger.paymentMethods(db).map(m=>btn('pay:'+m.id,esc(m.name),'choice payment-choice '+(d.payment===m.id?'sel':''),m.name,`aria-pressed="${d.payment===m.id}"`)).join('');
   const keys=['1','2','3','4','5','6','7','8','9','.','0','del'];
   modal(d.id?'Edit transaction':'Add expense',`
     <div class="entry-scroll"><div class="segment" aria-label="Transaction type">${['Expense','Credit'].map((v,i)=>btn('type:'+i,v,Number(d.credit)===i?'current':'',v,`aria-pressed="${Number(d.credit)===i}"`)).join('')}</div>
@@ -283,6 +287,7 @@ function entryForm(){
     </div>
     <div class="category-label"><span>Category</span><span id="chosenCategory">${esc(category(d.category).name)}</span></div><div class="categorygrid" aria-label="Categories">${cats}</div>
     <label class="note">${ic('Pencil',16)}<input type="text" autocomplete="off" id="note" placeholder="Add a note (optional)" aria-label="Note" maxlength="500" value="${esc(d.note)}"></label>
+    <div class="category-label payment-label"><span>Payment method</span><span id="chosenPayment">${d.payment?esc(Ledger.paymentName(db,d)):'Choose one'}</span></div><div class="paymentgrid" aria-label="Payment methods">${methods}</div>
     <div class="keypad">${keys.map(v=>btn('key:'+v,v==='del'?ic('Delete',23):v,'',v==='del'?'Backspace':'')).join('')}</div>
     </div><div class="entry-footer"><div class="savebar">${d.id?iconBtn('remove','Trash2','Delete transaction','remove'):''}${btn('save','','btn primary wide')}</div>
     ${db.started?'':'<p class="tiny centertext">Your first save clears all sample transactions.</p>'}</div>`,'entry');
@@ -306,11 +311,15 @@ function updateEntry(){
   sheet.querySelectorAll('.categorybtn').forEach(b=>{
     const picked=b.dataset.act==='pick:'+d.category;b.classList.toggle('sel',picked);b.setAttribute('aria-pressed',String(picked));
   });
+  $('#chosenPayment').textContent=d.payment?Ledger.paymentName(db,d):'Choose one';
+  sheet.querySelectorAll('.payment-choice').forEach(b=>{
+    const picked=b.dataset.act==='pay:'+d.payment;b.classList.toggle('sel',picked);b.setAttribute('aria-pressed',String(picked));
+  });
   const save=$('[data-act="save"]');
   const value=moneyValue(d.input);
   const label=d.id?'Save changes':d.credit?'Save credit':'Save expense';
   save.textContent=label+(value?' · '+symbol()+(value/100).toLocaleString(db.currency==='INR'?'en-IN':'en-US',{maximumFractionDigits:2}):'');
-  save.disabled=!moneyValue(d.input)||!d.date||d.date>today()||d.date<'1900-01-01';
+  save.disabled=!Ledger.paymentMethods(db).some(m=>m.id===d.payment)||!moneyValue(d.input)||!d.date||d.date>today()||d.date<'1900-01-01';
 }
 function press(v){
   if(v==='del')draft.input=draft.input.slice(0,-1);
@@ -323,8 +332,8 @@ function press(v){
 }
 async function saveEntry(){
   const d=draft,v=moneyValue(d.input);
-  if(!v||!d.date||d.date>today()||d.date<'1900-01-01')return;
-  const entry={id:d.id||id(),amount:d.credit?-v:v,category:d.category,note:d.note.trim(),created:d.created||Date.now(),date:d.date};
+  if(!Ledger.paymentMethods(db).some(m=>m.id===d.payment)||!v||!d.date||d.date>today()||d.date<'1900-01-01')return;
+  const entry={id:d.id||id(),amount:d.credit?-v:v,category:d.category,payment:d.payment,note:d.note.trim(),created:d.created||Date.now(),date:d.date};
   const next={...db,started:true,entries:[...db.entries.filter(e=>e.id!==entry.id),entry]};
   await commit(next,d.id?'Changes saved':d.credit?'Credit saved':'Expense saved',()=>{
     if(!d.id||cycle(entry.date,db.start)!==period&&!allTime){
@@ -336,6 +345,7 @@ function settings(){
   const row=(a,icon,name,value='')=>btn(a,ic(icon,19)+`<span>${name}</span><small>${value}</small>`+ic('ChevronRight',16),'setting');
   modal('Settings',`<div class="settings">
     ${row('quick','SmartphoneNfc','Back Tap &amp; Shortcuts')}
+    ${row('payments','CreditCard','Payment methods',db.paymentMethods?db.paymentMethods.length:'Set up once')}
     ${bridge?'':row('sync','ArrowLeftRight','Cloud sync',PocketSync.config()?cloudStatus||'Connected':'Set up')}
     ${row('budget','Wallet','Monthly budget',db.budget?amount(db.budget):'Set budget')}
     ${row('preferences','SlidersHorizontal','Currency & cycle',db.currency)}
@@ -344,14 +354,40 @@ function settings(){
     ${db.started?row('backup','Download','Save backup'):row('fresh','RotateCcw','Clear sample data')}
     ${row('restore','Upload','Restore backup')}
     ${bridge?'':row('install','Smartphone',standalone()?'Home Screen setup':'Add to Home Screen')}
-    </div><p class="privacy">${ic('LockKeyhole',17)}<span>${!bridge&&PocketSync.config()?'Sync is enabled. Your private Google Sheet stores the ledger; this device keeps a local copy.':'Your records stay on this device until cloud sync is connected.'} Save a backup before clearing data or switching devices.</span></p>`);
+    </div><p class="privacy">${ic('LockKeyhole',17)}<span>${!bridge&&PocketSync.config()?'Sync is enabled. Your private cloud database stores the ledger; this device keeps a local copy.':'Your records stay on this device until cloud sync is connected.'} Save a backup before clearing data or switching devices.</span></p>`);
+}
+function paymentSetup(back='settings'){
+  paymentReturn=back;
+  const methods=Ledger.defaultPayments().map(m=>db.paymentMethods?db.paymentMethods.find(x=>x.id===m.id)||{...m,name:''}:m);
+  const primary=Ledger.quickPayment(db)?.id||'pm1';
+  const fields=methods.map((m,i)=>`<label class="payment-field"><span>${i+1}.</span><input type="text" class="method-name" id="method-${m.id}" maxlength="32" autocomplete="off" aria-label="Payment method ${i+1}" placeholder="${i===5?'Optional sixth method':'Method '+(i+1)}" value="${esc(m.name)}"></label>`).join('');
+  modal(db.paymentMethods?'Payment methods':'Set up payment methods',`<p>${db.paymentMethods?'Rename your methods or change the Back Tap default. Renaming updates the label on existing transactions.':'Confirm or customize five or six payment methods once. They will appear when you add an expense.'}</p>
+  <div class="method-fields">${fields}</div>
+  <label>Default for Back Tap${select('quickPay',methods.map((m,i)=>[m.id,m.name||'Method '+(i+1)]),primary,'Default payment method')}</label>
+  <p class="tiny">Manual expenses require a choice. Back Tap logs using the selected default. Leave the sixth blank if you only need five.</p>
+  ${btn('savepayments',db.paymentMethods?'Save methods':'Confirm methods','btn primary wide')}`,'quick',back==='entry'?'':back);
+}
+function savePayments(){
+  const methods=Ledger.defaultPayments().map(m=>({...m,name:$('#method-'+m.id).value.trim()}));
+  if(methods.slice(0,5).some(m=>!m.name))return toast('Enter names for at least the first five methods.');
+  const enabled=methods.filter(m=>m.name);
+  if(new Set(enabled.map(m=>m.name.toLowerCase())).size!==enabled.length)return toast('Use unique payment method names.');
+  if(db.entries.some(e=>e.payment&&!enabled.some(m=>m.id===e.payment)))return toast('A method used by a transaction cannot be removed. Rename it instead.');
+  const quickPayment=$('#quickPay').value;
+  if(!enabled.some(m=>m.id===quickPayment))return toast('Choose an enabled default for Back Tap.');
+  const next={...db,paymentMethods:enabled,quickPayment};
+  const after=paymentReturn,entry=pendingPaymentEntry;pendingPaymentEntry=null;
+  commit(next,'Payment methods saved',()=>{if(after==='entry')startEntry(entry);else if(after==='quick')quickSettings();else settings()});
+}
+function quickPaySelect(){
+  return select('quickPayment',Ledger.paymentMethods(db).map(m=>[m.id,m.name]),Ledger.quickPayment(db)?.id,'Default payment method');
 }
 function syncForm(){
   const cfg=PocketSync.config();
-  modal('Cloud sync',cfg?`<div class="quickintro"><div><b>${esc(cloudStatus||'Connected')}</b><span>Your private Google Sheet is the source of truth. Refresh to retrieve Back Tap expenses.</span></div></div>
+  modal('Cloud sync',cfg?`<div class="quickintro"><div><b>${esc(cloudStatus||'Connected')}</b><span>Your connected private cloud ledger is the source of truth. Refresh to retrieve Back Tap expenses.</span></div></div>
     ${btn('syncnow','Refresh from cloud','btn primary wide')}${btn('syncoff','Disconnect this device','btn soft wide')}
-    <p class="tiny">Disconnecting keeps this device’s last synced copy. It does not delete the Google Sheet. Save a backup before changing sync accounts.</p>`:
-    `<p>Connect your deployed Google Apps Script endpoint. The sheet itself must remain private. Never add the sync key to GitHub.</p>
+    <p class="tiny">Disconnecting keeps this device’s last synced copy. It does not delete the cloud database. Save a backup before changing sync accounts.</p>`:
+    `<p>Connect your deployed Google Apps Script endpoint (Notion or Google Sheets). Your database must remain private. Never add the sync key to GitHub.</p>
     <label>Deployment URL<input class="boxinput" id="syncurl" type="url" autocomplete="off" maxlength="200" placeholder="https://script.google.com/macros/s/…/exec"></label>
     <label>Private sync key<input class="boxinput" id="synctoken" type="password" autocomplete="off" maxlength="150" placeholder="Paste sync key"></label>
     ${btn('syncon','Connect &amp; sync','btn primary wide')}
@@ -442,7 +478,8 @@ function exportForm(){
   modal('Export CSV',`<label>Date range${select('exportType',options,type,'Date range')}</label>
     <div id="custom" class="pair" hidden><label>From<input type="date" id="from" value="${period}" min="1900-01-01"></label><label>To<input type="date" id="to" value="${last(period)}" min="1900-01-01"></label></div>
     <label>Category${select('exportCategory',[['','All categories'],...db.categories.map(c=>[c.id,c.name])],filter,'Export category')}</label>
-    <div id="preview"></div><p class="tiny">Includes date, type, category, amount, currency and note. Credits use negative amounts.${db.started?'':' This file contains sample data.'}</p>
+    <label>Payment method${select('exportPayment',[['','All methods'],...Ledger.paymentMethods(db).map(m=>[m.id,m.name]),['unrecorded','Not recorded']],paymentFilter,'Export payment method')}</label>
+    <div id="preview"></div><p class="tiny">Includes date, type, category, amount, currency, note and payment method. Credits use negative amounts.${db.started?'':' This file contains sample data.'}</p>
     ${btn('download',ic('Download',19)+(bridge?'Share CSV':'Download CSV'),'btn primary wide')}
     ${!bridge&&navigator.share?btn('share',ic('Share',17)+'Share CSV','btn soft wide more'):''}`,'compact');
   if(!bridge&&navigator.share&&!canShare(new File(['test'],'test.csv',{type:'text/csv'})))$('[data-act="share"]').remove();
@@ -453,9 +490,9 @@ function exportPreview(){
   $('#custom').hidden=range.type!=='custom';
   const bounds={month:[period,last(period)],year:[range.year+'-01-01',range.year+'-12-31'],all:['1900-01-01','9999-12-31'],custom:[$('#from').value,$('#to').value]};
   [range.start,range.end]=bounds[range.type];
-  const cat=$('#exportCategory').value;
+  const cat=$('#exportCategory').value, pay=$('#exportPayment').value;
   const bad=!range.start||!range.end||range.start>range.end||range.start<'1900-01-01'||range.end.length!==10;
-  range.rows=bad?[]:between(view.entries,range.start,range.end).filter(e=>!cat||e.category===cat);
+  range.rows=bad?[]:between(view.entries,range.start,range.end).filter(e=>(!cat||e.category===cat)&&(!pay||(pay==='unrecorded'?!e.payment:e.payment===pay)));
   $('#preview').innerHTML=bad?'Choose a valid date range.':`<span>${txCount(range.rows.length)}</span><strong>${amount(sum(range.rows))}</strong>`;
   sheet.querySelectorAll('[data-act="download"],[data-act="share"]').forEach(b=>b.disabled=!range.rows.length);
 }
@@ -490,11 +527,13 @@ function quickSelect(){
 }
 function quickSettings(){
   captureBatch=null;
+  if(!db.paymentMethods){paymentSetup('quick');return;}
   const cfg=!bridge&&PocketSync.config();
   if(cfg){
     modal('Back Tap &amp; Shortcuts',`<div class="quickintro">${ic('SmartphoneNfc',26)}<div><b>Double tap, enter the cost, tap Done.</b><span>Send an expense directly to your private cloud ledger without opening Pocketlog.</span></div></div>
       <label>Quick category${quickSelect()}</label>
-      ${btn('savequick','Save quick category','btn primary wide')}
+      <label>Quick payment method${quickPaySelect()}</label>
+      ${btn('savequick','Save quick defaults','btn primary wide')}
       <div class="guide"><h3>Set up once on iPhone</h3><ol>
       <li>In Shortcuts, create <b>Quick Expense</b>.</li>
       <li>Add <b>Ask for Input</b> (Number), prompt “How much?”</li>
@@ -571,13 +610,14 @@ function reviewCaptures(text){
   const items=sorted.slice(0,8).map(e=>`<div class="between"><span>${e.date} · ${e.id.slice(11,13)}:${e.id.slice(13,15)}</span><b>${amount(e.amount,true)}</b></div>`).join('');
   modal('Review expenses',`<div class="quickintro"><div><b>${txCount(batch.rows.length)} · ${amount(sum(batch.rows),true)}</b><span>${batch.skipped?batch.skipped+' already processed. ':''}All values use ${db.currency}.</span></div></div>
   <div class="quickitems">${items}${sorted.length>8?'<p class="tiny">And '+(sorted.length-8)+' earlier entries</p>':''}</div>
-  <label>Quick category${quickSelect()}</label><p class="tiny">You can edit each category later.${!db.started?' Importing clears the samples.':''}</p>
+  <label>Quick category${quickSelect()}</label><label>Payment method for imported expenses${select('importPayment',[['','Not recorded'],...Ledger.paymentMethods(db).map(m=>[m.id,m.name])],'','Payment method for imported expenses')}</label><p class="tiny">You can edit each category and payment method later.${!db.started?' Importing clears the samples.':''}</p>
   ${btn('importquick','Import expenses','btn primary wide')}`,'quick','quick');
 }
 function importCaptures(){
   if(!captureBatch?.rows.length)return;
   const quickCategory=$('#quickCategory').value;
-  const rows=captureBatch.rows.map(e=>({...e,category:quickCategory}));
+  const pay=$('#importPayment').value;
+  const rows=captureBatch.rows.map(e=>({...e,category:quickCategory,...(pay?{payment:pay}:{})}));
   const lastEntry=newest(rows)[0];
   const next={...db,started:true,quickCategory,entries:db.entries.concat(rows)};
   commit(next,txCount(rows.length)+' imported',()=>{
@@ -601,7 +641,7 @@ function install(){
   ];
   modal('Add to Home Screen',`${standalone()?'<div class="quickintro"><div><b>You’re already using the Home Screen app.</b><span>Keep recording expenses here.</span></div></div>':`<p class="install-note">${isAppleMobile()?'Use Safari to install Pocketlog; no App Store download is needed.':'On your iPhone, open this same Pocketlog link in Safari.'}</p>`}
     <ol class="install-steps">${steps.map(s=>'<li>'+s+'</li>').join('')}</ol>
-    <p class="tiny">Use Settings → Cloud sync to connect your private Google Sheet on each device, or save and restore a backup to move records manually.</p>${btn('close','Done','btn primary wide')}`,'compact','settings');
+    <p class="tiny">Use Settings → Cloud sync to connect your private cloud database on each device, or save and restore a backup to move records manually.</p>${btn('close','Done','btn primary wide')}`,'compact','settings');
 }
 function handle(action,el){
   if(busy)return;
@@ -618,19 +658,22 @@ function handle(action,el){
     case 'fresh':confirmBox('Clear sample data?','Start with an empty tracker. Your currency and cycle settings will be kept.','clear','Start fresh');break;
     case 'clear':commit({...db,started:true},'Ready for your first expense',()=>{period=periodNow();defaultFilter()});break;
     case 'category':defaultFilter();filter=v;page='Transactions';render();window.scrollTo(0,0);break;
-    case 'resetFilters':search='';filter='';kind='';render();break;
+    case 'resetFilters':search='';filter='';kind='';paymentFilter='';render();break;
     case 'add':startEntry();break;
     case 'entry':startEntry(view.entries.find(e=>e.id===v));break;
     case 'close':close();break;
     case 'type':draft.credit=v==='1';updateEntry();break;
     case 'when':draft.date=shift(today(),0,-Number(v));updateEntry();break;
     case 'pick':draft.category=v;updateEntry();break;
+    case 'pay':draft.payment=v;updateEntry();break;
     case 'key':press(v);break;
     case 'save':saveEntry();break;
     case 'remove':confirmBox('Delete transaction?','This entry will be removed from your history and totals.','delete','Delete',true,'editagain');break;
     case 'editagain':entryForm();break;
     case 'delete':commit(Ledger.withoutEntry(db,draft.id),'Transaction deleted');break;
     case 'settings':settings();break;
+    case 'payments':paymentSetup();break;
+    case 'savepayments':savePayments();break;
     case 'sync':pendingCloud=null;syncForm();break;
     case 'syncon':connectSync();break;
     case 'syncnow':syncNow();break;
@@ -667,7 +710,7 @@ function handle(action,el){
     case 'restore':$('#file').value='';$('#file').click();break;
     case 'restoreConfirm':commit(backup,'Backup restored',()=>{period=periodNow();go('Overview');backup=null});break;
     case 'quick':quickSettings();break;
-    case 'savequick':commit({...db,quickCategory:$('#quickCategory').value},'Quick category saved');break;
+    case 'savequick':commit({...db,quickCategory:$('#quickCategory').value,...($('#quickPayment')?{quickPayment:$('#quickPayment').value}:{})},'Quick defaults saved');break;
     case 'quickfile':$('#capturefile').value='';$('#capturefile').click();break;
     case 'quickpaste':pasteCaptures();break;
     case 'reviewpaste':reviewCaptures($('#quicktext').value);break;
@@ -688,12 +731,14 @@ document.addEventListener('click',e=>{
 document.addEventListener('input',({target:t})=>{
   if(t.id==='search'){search=t.value;matches()}
   if(t.id==='note')draft.note=t.value;
+  if(t.classList.contains('method-name')){const opt=[...$('#quickPay').options].find(o=>o.value===t.id.slice(7));if(opt)opt.textContent=t.value.trim()||'Method '+opt.value.slice(2);}
 });
 document.addEventListener('change',({target:t})=>{
   if(t.id==='filter'){filter=t.value;matches()}
   if(t.id==='kind'){kind=t.value;matches()}
+  if(t.id==='paymentFilter'){paymentFilter=t.value;matches()}
   if(t.id==='date'){draft.date=t.value;updateEntry()}
-  if(['from','to','exportCategory','exportType'].includes(t.id))exportPreview();
+  if(['from','to','exportCategory','exportPayment','exportType'].includes(t.id))exportPreview();
   if(t.id==='file')restore(t.files[0]);
   if(t.id==='capturefile')readCaptureFile(t.files[0]);
 });

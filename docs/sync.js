@@ -7,7 +7,7 @@
   }
   async function request(cfg,action,fields={}){
     if(!validUrl(cfg.url))throw Error('Use the deployed Google Apps Script /exec URL.');
-    const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),20000);
+    const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),action==='read'?45000:120000);
     try{
       const r=await fetch(cfg.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action,...fields,token:cfg.token}),cache:'no-store',credentials:'omit',redirect:'follow',signal:ctrl.signal});
       if(!r.ok)throw Error('Server unavailable');
