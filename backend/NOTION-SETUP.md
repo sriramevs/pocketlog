@@ -29,7 +29,7 @@ Official reference: https://developers.notion.com/guides/notion-api/quick-start
 1. If changing from another Pocketlog backend, export a JSON backup before disconnecting. Keep the backup private. The device retains the last synced data; a fresh Notion ledger receives a copy on initial connection, never deletes the previous database.
 2. [Open Pocketlog](https://sriramevs.github.io/pocketlog/) → Settings → Cloud sync. Paste the /exec deployment URL and POCKETLOG_TOKEN. Connect & sync.
 3. Set up your five or six payment methods and Back Tap default in Settings → Payment methods.
-4. Settings → Back Tap & Shortcuts: follow the guide and use the deployment URL and POCKETLOG_TOKEN. If you have an older shortcut, update both URL and key. Back Tap sends the amount, local date and unique ID; the gateway uses the saved quick category and payment method automatically.
+4. Settings → Back Tap & Shortcuts: follow the guide and use the deployment URL and POCKETLOG_TOKEN. If you have an older shortcut, update both URL and key. Back Tap sends `action=quick`, your private key, the amount and a unique ID (for example a Current Date formatted as `yyyyMMddHHmmssSSS`, with a random suffix for uniqueness). The Notion gateway now assigns today's date in the configured time zone when the `date` field is omitted; explicit dates must still be `yyyy-MM-dd`. Remove the `date` field and its date-formatting action if iOS sends an invalid date. The gateway uses the saved quick category and payment method automatically.
 5. Record a small test expense, check Notion and the dashboard, then remove the test entry via Pocketlog. Never mark a shortcut as saved unless the gateway returns ok: true.
 
 ## Data handling
