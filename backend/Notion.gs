@@ -305,8 +305,9 @@ function doPost(e){
       db={...req.db,started:true,revision:db.revision+1};storeLedger_(db,rows);return json_({ok:true,db});
     }
     if(req.action==='quick'){
-      const amount=Ledger.moneyValue(req.amount),date=String(req.date||''),id='q_'+String(req.id||'');
       const now=Utilities.formatDate(new Date(),props_().getProperty('POCKETLOG_TIMEZONE')||'Asia/Kolkata','yyyy-MM-dd');
+      // Quick logging may omit the date; default to today's configured local calendar date.
+      const amount=Ledger.moneyValue(req.amount),date=req.date==null||req.date===''?now:String(req.date),id='q_'+String(req.id||'');
       if(!amount)return json_({ok:false,error:'invalid_amount'});
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date<'1900-01-01'||date>now||Ledger.iso(Ledger.parse(date))!==date)return json_({ok:false,error:'invalid_date'});
       if(!/^q_[a-z0-9_-]{12,70}$/i.test(id))return json_({ok:false,error:'invalid_id'});
